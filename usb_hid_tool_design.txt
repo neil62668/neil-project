@@ -1,15 +1,16 @@
 ================================================================
-            USB HID Tool (wxPython) 系統架構與設計說明書
+      USB HID Tool (wxPython) 系統架構與設計說明書 (v1.2.6)
 ================================================================
 
 一、 核心流程架構 (System Architecture Overview)
 -------------------------------------------------------------------------------
 [應用程式啟動]
    │
-   ├── 步驟 1: 設定 Windows AppUserModelID (Taskbar 圖示獨立顯示)
+   ├── 步驟 1: 設定 Windows AppUserModelID (neilxia.usbhidtool.wx.1.2.6)
+   │           並透過 extract_version_from_appid() 擷取版號顯示於視窗標題
    ├── 步驟 2: 載入應用程式圖示 (get_resource_path - 相容 PyInstaller 打包環境)
    ├── 步驟 3: 初始化 GUI 主視窗 (USBHIDFrame) 並構建 5 大 UI 區塊
-   ├── 步驟 4: 啟動全時背景監控 Thread (USBGlobalMonitorThread，含 Debounce 防抖動)
+   ├── 步驟 4: 啟動全時背景監控 Thread (USBGlobalMonitorThread，含 0.3s Debounce)
    └── 步驟 5: 執行啟動首次掃描 (refresh_devices)
          ├── 過濾未知裝置 (自動 Mask 無 Name/Manufacturer 的 Unknown 裝置)
          ├── 透過 Win32 HID API (HidP_GetCaps) 讀取 Input/Output/Feature Report 長度
@@ -25,15 +26,18 @@
    │     └── 依據 CAPS 長度與可用的 Report 類型動態開關 UI 功能與 CheckBoxes
    │
    └── 點擊 "Disconnect" 或觸發突發拔除
+         ├── 停止背景中斷傳輸監聽執行緒 (stop_interrupt_monitor)
          ├── 清除 Monitor Thread 的 Target Path
          ├── 關閉 hid.device 並釋放資源
          └── 重置 UI 按鈕狀態與輸入框提示文字
    │
 [命令載入與資料解析]
    │
-   ├── 載入檔案 (load_cmd_file)
-   │     ├── 解析符合 `[CmdName],[HEX]` 格式之純文字檔
-   │     └── 填入 Command ComboBox 選單並動態鎖定/啟用介面
+   ├── 載入檔案 (load_cmd_file & _parse_and_validate_cmd_line)
+   │     ├── 逐行驗證 `[Name],[Command]` 格式：檢查中括號、分隔符、ASCII 可列印名稱
+   │     ├── 檢查 Command 僅含合法 HEX 字元與空白，且移除空白後為偶數長度
+   │     ├── 合法命令填入 Command ComboBox；格式錯誤行則記錄詳細行號與原因至日誌並彈窗提示
+   │     └── 動態啟用/鎖定批次測試控制項
    │
    └── 封包組裝驗證 (_prepare_payload)
          ├── 格式檢查: 移除空格並驗證有效 HEX 字串
@@ -41,23 +45,26 @@
          ├── 長度嚴格限制: 輸入超過 CAPS 長度則阻擋發送，維護 Protocol 完整性
          └── 自動 Padding: 長度未滿 CAPS 要求時，自動向後補 0x00 至指定長度
    │
-[單次 / 批次命令執行機制]
+[單次 / 批次命令與中斷監聽機制]
    │
    ├── 手動獨立操作 (Set/Get Feature, Set/Get Report 按鈕)
    ├── Run One (單組批次測試)
-   │     └── 根據 4 個 CheckBox 勾選項目依次執行，搭配 _safe_delay() 延遲
-   └── Run All (多組命令自動化測試)
-         ├── 歷遍 CMD 列表中所有命令，套用勾選的 CheckBox 動作群
-         ├── 支援 Stop 手動安全中斷機制 (等待當前動作完成後中斷)
-         └── 搭配 wx.Yield() 與安全延遲，確保 UI 在高頻通訊下不卡死
+   │     └── 執行前可依設定清理 Airoha 通知封包，並依 4 個 CheckBox 勾選項目搭配 _safe_delay() 依序執行
+   ├── Run All (多組命令自動化測試)
+   │     ├── 歷遍 CMD 列表中所有命令，套用勾選的 CheckBox 動作群
+   │     ├── 支援 Stop 手動安全中斷機制 (等待當前動作完成後安全停止)
+   │     └── 搭配 wx.Yield() 與安全延遲，確保 UI 在高頻通訊下不卡死
+   └── Interrupt IN 背景監聽 (USBInterruptReadThread)
+         ├── 針對不支援 Control Transfer 之裝置，提供背景執行緒持續抓取中斷傳輸回傳資料
+         └── 停止監聽時安全回收執行緒並重新開啟乾淨的 hid.device handle (_reopen_hid_device_handle)
    │
 [裝置意外拔除與系統關閉]
    │
    ├── 背景 Thread 偵測連線裝置消失 -> wx.CallAfter 觸發 handle_unexpected_disconnect()
-   │     ├── 自動中斷連線、中斷進行中的 Run All
+   │     ├── 自動中斷連線、中止進行中的 Run All 與 Interrupt IN 監聽
    │     ├── 重置 UI 狀態並跳出 Warning 警告對話框
    │     └── 寫入系統 Log
-   └── 視窗關閉 (on_close) -> 停止 Monitor Thread -> 釋放 HID Device -> 銷毀視窗
+   └── 視窗關閉 (on_close) -> 停止中斷監聽與 Monitor Thread -> 釋放 HID Device -> 銷毀視窗
 
 
 二、 UI 區塊化設計說明 (UI Section Structure)
@@ -68,42 +75,70 @@
    - [Connect / Disconnect] 按鈕：切換裝置連線狀態。
 
 2. 命令載入與批次測試區 (Command Section)
-   - [Load CMD List] 按鈕：載入 `.txt` 命令對照表。
-   - [CMD ComboBox]：選擇已載入的命令，自動填寫 HEX 至輸入框。
-   - [Run One] / [Run All] / [Stop] 按鈕：控制單組或批次自動化測試執行。
-   - [Batch CheckBoxes]：Set Feature / Get Feature / Set Report / Get Report 4 項可獨立勾選。
-   - [delay_input]：設定動作間隔毫秒數 (ms)。
+   - 第一排：
+     - [Load CMD List] 按鈕：載入 `.txt` 命令對照表並執行格式驗證。
+     - [CMD ComboBox]：選擇已載入的命令，自動填寫格式化 HEX 至輸入框。
+     - [Run One] / [Run All] / [Stop] 按鈕：控制單組或批次自動化測試執行與中止。
+   - 第二排：
+     - [Batch CheckBoxes]：Set Feature / Get Feature / Set Report / Get Report 4 項可獨立勾選。
+     - [action_delay_input]：設定執行項目間隔毫秒數 (ms)，限制僅能輸入十進位數字 `0-9`。
+   - 第三排：
+     - [中斷傳輸提示說明與切換按鈕]：一鍵啟動/停止「USB HID 中斷傳輸 (Interrupt IN)」背景監聽。
 
 3. 資料輸入與轉置區 (Data Section)
-   - [HEX Input]：多行 (Multi-line) 文字輸入框，支援顯示長 HEX 封包。
+   - [HEX Input]：多行 (Multi-line) 文字輸入框，限制僅能輸入 HEX 字元 (`0-9, A-F, a-f`) 與空白/換行分隔。
    - [Auto Convert CheckBox & Report ID Input]：
-     支援啟用 Get Report 封包轉換，可指定取代 Byte[0] 之 Report ID (預設 0x07)。
+     支援啟用 Get Report 封包自動轉換，可指定取代 Byte[0] 之 Report ID (預設 `07`，限制僅輸入 2 碼 HEX)。
+   - [清除 Airoha 系統類通知封包 CheckBox]：預設勾選，針對 Airoha IC 啟用多餘 `0x5D` 通知清理與 `0x5B` 回應黏包剖析。
 
 4. 獨立動作按鈕區 (Action Section)
    - 提供 [Set Feature]、[Get Feature]、[Set Report]、[Get Report] 四個實體按鈕，
      並會依據連線裝置之 CAPS (I/O/F) 長度自動啟用或停用。
 
-5. 日誌紀錄區 (Log Section)
-   - [Log TextCtrl]：顯示含毫秒級時間戳記 `[HH:MM:SS.mmm]` 的操作與收發通訊紀錄。
-   - [Clear Log] / [Save Log] 按鈕：提供 Log 內容即時清除與匯出 `.txt`/`.log` 檔案功能。
+5. 日誌紀錄與封包解析區 (Log Section)
+   - 第一排 (解析開關)：
+     - [啟用封包高亮設定]：預設開啟，控制是否依欄位偏移標示顏色。
+     - [長度欄位大小數值為 Big-Endian 排列]：切換長度欄位的位元組序 (預設 Little-Endian)。
+     - [轉換資料欄位數值為文字]：將資料欄位轉為 ASCII 可列印字元 (非可列印字元以中點 `·` 替代)。
+   - 第二排 (欄位參數，皆限制僅能輸入十進位數字 `0-9`)：
+     - [長度欄位偏移 (Offset)]、[長度欄位大小 (Bytes)]、[資料欄位偏移 (Offset)]。
+   - 第三排 (高亮設定快速鍵)：
+     - [Airoha USB]：一鍵套用 Offset=1, Length=1, Payload=3。
+     - [Airoha RACE]：一鍵套用 Offset=5, Length=2, Payload=7。
+     - [Valkyrie]：一鍵套用 Offset=6, Length=1, Payload=9。
+   - 第四排與顯示區：
+     - [Clear Log] / [Save Log] 按鈕：提供日誌即時清除與依 `VID_PID_log_時間戳.txt` 匯出檔案功能。
+     - [Log RichTextCtrl]：等寬字型 (`Consolas`) 顯示毫秒級時間戳記 `[HH:MM:SS.mmm]`、單色或紅/藍高亮封包及 `[ASCII]` 解析文字。
 
 
 三、 核心關鍵技術與 Win32 API 應用 (Technical Details)
 -------------------------------------------------------------------------------
-1. 資源路徑解析 (`get_resource_path`)
+1. 資源路徑與版號解析 (`get_resource_path` & `extract_version_from_appid`)
    - 透過檢查 `sys._MEIPASS` 判斷當前為 Python 開發環境或 PyInstaller 打包後的單獨 EXE 環境，確保 `.ico` 等外部資源載入正常。
+   - 自動從 `myappid` 字串尾端擷取版號並顯示於主視窗標題列。
 
 2. Win32 API 直接存取與 CAPS 解析 (`HIDP_CAPS` & `get_hid_report_lengths`)
    - 使用 `ctypes` 呼叫 `CreateFileW`, `HidD_GetPreparsedData` 及 `HidP_GetCaps`。
    - 精確取得裝置宣告的 Input Report, Output Report 與 Feature Report Byte 長度。
 
 3. Control Pipe 索取 Input Report (`win32_get_input_report`)
-   - 針對特定不走 Interrupt Pipe 的 Get Report 需求，繞過部分底層限制，直接呼叫 Win32 原生 API `HidD_GetInputReport` 主動發送 Control Pipe Request 取得 Input Report 內容。
+   - 針對透過 Control Transfer 索取 Input Report 的需求，直接呼叫 Win32 原生 API `HidD_GetInputReport` 主動發送請求並取得回傳資料與具體 Win32 Error Code。
 
-4. 全時背景熱插拔監測 (`USBGlobalMonitorThread`)
+4. Interrupt IN 非阻塞背景監聽 (`USBInterruptReadThread`)
+   - 以獨立 Daemon Thread 搭配 `threading.Event` 安全停止機制，持續呼叫 `dev.read(..., timeout_ms=50)` 抓取中斷端點回傳封包，並透過 `wx.CallAfter` 回傳主執行緒寫入日誌。
+
+5. Airoha 黏包串流解析與通知過濾 (`parse_airoha_stuck_packets` & `_clear_airoha_extra_packets_if_needed`)
+   - 依據 Airoha USB Data Format 與 RCMD (`0x05`) 規格切分黏包串流：僅將 `0x5B` 正牌 Response 及其緊接的第一個 `0x5D` 視為合法回應；其餘位置的 `0x5D` 歸類為系統 Notification。
+   - 支援在發送前自動清理多餘 `0x5D` 通知封包，並於 `Get Report` 收到資料時剖析有效子封包或偵測無 `0x5B` 回應之異常狀態。
+
+6. TextCtrl 即時輸入字元過濾 (`bind_digits_only` & `bind_hex_only`)
+   - 同時攔截鍵盤事件 (`wx.EVT_CHAR`) 與文字變更/貼上事件 (`wx.EVT_TEXT`)，保留方向鍵、退格、Delete 與 Ctrl/Alt 快捷鍵，從輸入源頭阻擋負號、小數點與非法字元。
+
+7. 全時背景熱插拔監測 (`USBGlobalMonitorThread`)
    - 以獨立 Daemon Thread 背景運行 `hid.enumerate()` 監控。
    - **Debounce 防抖動處理**：引入時間採樣與計時機制 (預設 0.3s)，避免硬體插入/拔除瞬間頻繁觸發 UI 更新。
    - **專屬拔除監控**：當連線中裝置的 Path 消失時，立即透過 `wx.CallAfter` 安全地傳遞 Callback 至 GUI 執行緒中斷連線並警告使用者。
 
-5. 安全非阻塞式延遲 (`_safe_delay`)
-   - 在批次執行與命令間隔期間，結合 `wx.Yield()` 與短暫 `time.sleep()`，確保 UI 介面（包含 Stop 按鈕與視窗重繪）在高頻率資料收發時依然保持回應。
+8. RichTextCtrl 封包高亮與安全延遲 (`log_payload` & `_safe_delay`)
+   - 寫入日誌前強制將游標移至末端 (`SetInsertionPointEnd`)，避免使用者選取文字時造成輸出位置錯亂，並以分塊著色 (`BeginTextColour`) 提升長封包寫入效能。
+   - 在批次執行與命令間隔期間，結合 `wx.Yield()` 與短暫 `time.sleep()`，確保 UI 介面在高頻率資料收發時依然保持回應。
