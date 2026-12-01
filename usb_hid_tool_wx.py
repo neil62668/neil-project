@@ -359,6 +359,17 @@ class USBInterruptReadThread(threading.Thread):
 # GUI 主視窗
 # ---------------------------------------------------------------------------
 class USBHIDFrame(wx.Frame):
+    ALLOWED_NAV_KEYS = {
+        wx.WXK_BACK,
+        wx.WXK_DELETE,
+        wx.WXK_LEFT,
+        wx.WXK_RIGHT,
+        wx.WXK_UP,
+        wx.WXK_DOWN,
+        wx.WXK_HOME,
+        wx.WXK_END,
+    }
+
     def __init__(self, app_version: str = ""):
         base_title = "USB HID Tool"
         window_title = f"{base_title} {app_version}".strip() if app_version else base_title
@@ -379,6 +390,63 @@ class USBHIDFrame(wx.Frame):
 
         self.initUI()
         self.start_global_monitor()
+
+    # ---------------------------------------------------------------------------
+    # TextCtrl 輸入字元過濾器 (純數字 0-9 / 十六進位 HEX)
+    # ---------------------------------------------------------------------------
+    def bind_digits_only(self, ctrl: wx.TextCtrl):
+        """限制 TextCtrl 僅能輸入十進位數字 0-9（同時過濾貼上的非數字字元）"""
+
+        def on_char(event: wx.KeyEvent):
+            key = event.GetKeyCode()
+            if key in self.ALLOWED_NAV_KEYS or event.ControlDown() or event.AltDown():
+                event.Skip()
+                return
+            if ord("0") <= key <= ord("9"):
+                event.Skip()
+                return
+            # 擋掉 '-'、'.'、空白及所有非 0-9 字元
+
+        def on_text(event: wx.CommandEvent):
+            val = ctrl.GetValue()
+            cleaned = re.sub(r"[^0-9]", "", val)
+            if cleaned != val:
+                pos = ctrl.GetInsertionPoint()
+                ctrl.ChangeValue(cleaned)
+                ctrl.SetInsertionPoint(min(pos, len(cleaned)))
+            event.Skip()
+
+        ctrl.Bind(wx.EVT_CHAR, on_char)
+        ctrl.Bind(wx.EVT_TEXT, on_text)
+
+    def bind_hex_only(self, ctrl: wx.TextCtrl, allow_space: bool = False):
+        """限制 TextCtrl 僅能輸入十六進位字元 0-9, A-F, a-f（可選擇是否允許空白/換行分隔）"""
+        pattern = r"[^0-9A-Fa-f\s]" if allow_space else r"[^0-9A-Fa-f]"
+
+        def on_char(event: wx.KeyEvent):
+            key = event.GetKeyCode()
+            if key in self.ALLOWED_NAV_KEYS or event.ControlDown() or event.AltDown():
+                event.Skip()
+                return
+            if allow_space and key in (wx.WXK_SPACE, wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
+                event.Skip()
+                return
+            if (ord("0") <= key <= ord("9")) or (ord("A") <= key <= ord("F")) or (ord("a") <= key <= ord("f")):
+                event.Skip()
+                return
+            # 擋掉所有非十六進位字元
+
+        def on_text(event: wx.CommandEvent):
+            val = ctrl.GetValue()
+            cleaned = re.sub(pattern, "", val)
+            if cleaned != val:
+                pos = ctrl.GetInsertionPoint()
+                ctrl.ChangeValue(cleaned)
+                ctrl.SetInsertionPoint(min(pos, len(cleaned)))
+            event.Skip()
+
+        ctrl.Bind(wx.EVT_CHAR, on_char)
+        ctrl.Bind(wx.EVT_TEXT, on_text)
 
     def initUI(self):
         """建立主視窗面板與區塊化佈局"""
@@ -459,15 +527,17 @@ class USBHIDFrame(wx.Frame):
 
         # 第二排：Run One / Run All 執行項目勾選框 (CheckBoxes)
         r2_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        lbl_batch = wx.StaticText(parent, label="批次執行項目:")
+        lbl_batch = wx.StaticText(parent, label="批次執行項目：")
 
         self.chk_set_feature = wx.CheckBox(parent, label="Set Feature")
         self.chk_get_feature = wx.CheckBox(parent, label="Get Feature")
         self.chk_set_report = wx.CheckBox(parent, label="Set Report")
         self.chk_get_report = wx.CheckBox(parent, label="Get Report")
 
-        action_delay_label = wx.StaticText(parent, label="執行項目間隔時間 (ms):")
+        action_delay_label = wx.StaticText(parent, label="執行項目間隔時間 (ms)：")
         self.action_delay_input = wx.TextCtrl(parent, value="100", size=wx.Size(50, -1))
+        self.action_delay_input.SetMaxLength(5)
+        self.bind_digits_only(self.action_delay_input)
 
         r2_sizer.Add(lbl_batch, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
         r2_sizer.Add(self.chk_set_feature, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
@@ -481,7 +551,7 @@ class USBHIDFrame(wx.Frame):
         r3_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.interrupt_hint = wx.StaticText(
             parent,
-            label="提示：若USB裝置不支援控制傳輸(Control Transfer)，請改用中斷傳輸(Interrupt Transfer)來抓取資料",
+            label="提醒：若USB裝置不支援控制傳輸(Control Transfer)，請改用中斷傳輸(Interrupt Transfer)來抓取資料",
         )
         self.interrupt_btn = wx.Button(parent, label="開始監聽 USB HID 中斷傳輸")
         self.interrupt_btn.Bind(wx.EVT_BUTTON, self.on_btn_toggle_interrupt)
@@ -504,6 +574,7 @@ class USBHIDFrame(wx.Frame):
 
         self.hex_input = wx.TextCtrl(parent, style=wx.TE_MULTILINE | wx.TE_BESTWRAP, size=wx.Size(-1, 36))
         self.hex_input.SetHint("例如: 00 01 02 03 或 06 06 00 05 5A 02 00 23 2F")
+        self.bind_hex_only(self.hex_input, allow_space=True)
         sizer.Add(self.hex_input, 0, wx.EXPAND | wx.ALL, 5)
 
         convert_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -512,8 +583,9 @@ class USBHIDFrame(wx.Frame):
         self.chk_auto_convert.Bind(wx.EVT_CHECKBOX, self.on_convert_toggled)
 
         convert_label = wx.StaticText(parent, label="0x")
-        self.get_report_id_input = wx.TextCtrl(parent, value="07", size=wx.Size(30, -1))
+        self.get_report_id_input = wx.TextCtrl(parent, value="07", size=wx.Size(25, -1))
         self.get_report_id_input.SetMaxLength(2)
+        self.bind_hex_only(self.get_report_id_input, allow_space=False)
 
         self.chk_clear_airoha = wx.CheckBox(parent, label="清除 Airoha 系統類通知封包(Airoha IC 建議勾選)")
         self.chk_clear_airoha.SetValue(True)
@@ -574,14 +646,20 @@ class USBHIDFrame(wx.Frame):
         # 第二排：偏移量與長度的參數輸入框
         r2_sizer = wx.BoxSizer(wx.HORIZONTAL)
 
-        lbl_len_offset = wx.StaticText(parent, label="長度欄位偏移 (Offset):")
-        self.txt_len_offset = wx.TextCtrl(parent, value="1", size=wx.Size(35, -1))
+        lbl_len_offset = wx.StaticText(parent, label="長度欄位偏移 (Offset)：")
+        self.txt_len_offset = wx.TextCtrl(parent, value="1", size=wx.Size(25, -1))
+        self.txt_len_offset.SetMaxLength(2)
+        self.bind_digits_only(self.txt_len_offset)
 
-        lbl_len_length = wx.StaticText(parent, label="長度欄位大小 (Bytes):")
-        self.txt_len_length = wx.TextCtrl(parent, value="1", size=wx.Size(35, -1))
+        lbl_len_length = wx.StaticText(parent, label="長度欄位大小 (Bytes)：")
+        self.txt_len_length = wx.TextCtrl(parent, value="1", size=wx.Size(25, -1))
+        self.txt_len_length.SetMaxLength(2)
+        self.bind_digits_only(self.txt_len_length)
 
-        lbl_payload_offset = wx.StaticText(parent, label="資料欄位偏移 (Offset):")
-        self.txt_payload_offset = wx.TextCtrl(parent, value="3", size=wx.Size(35, -1))
+        lbl_payload_offset = wx.StaticText(parent, label="資料欄位偏移 (Offset)：")
+        self.txt_payload_offset = wx.TextCtrl(parent, value="3", size=wx.Size(25, -1))
+        self.txt_payload_offset.SetMaxLength(2)
+        self.bind_digits_only(self.txt_payload_offset)
 
         r2_sizer.Add(lbl_len_offset, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
         r2_sizer.Add(self.txt_len_offset, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
@@ -594,22 +672,29 @@ class USBHIDFrame(wx.Frame):
         r2_sizer.Add(lbl_payload_offset, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
         r2_sizer.Add(self.txt_payload_offset, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
 
-        # 第三排：Airoha 封包偏移與長度快速套用按鈕
+        # 第三排：封包高亮設定快速鍵按鈕
         r3_sizer = wx.BoxSizer(wx.HORIZONTAL)
 
-        self.apply_airoha_usb_btn = wx.Button(parent, label="快速套用 Airoha USB 封包格式")
+        lbl_highlight_shortcut = wx.StaticText(parent, label="高亮設定快速鍵：")
+        r3_sizer.Add(lbl_highlight_shortcut, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
+
+        self.apply_airoha_usb_btn = wx.Button(parent, label="Airoha USB")
         self.apply_airoha_usb_btn.Bind(wx.EVT_BUTTON, self.on_btn_apply_airoha_usb)
 
-        self.apply_airoha_race_btn = wx.Button(parent, label="快速套用 Airoha RACE 封包格式")
+        self.apply_airoha_race_btn = wx.Button(parent, label="Airoha RACE")
         self.apply_airoha_race_btn.Bind(wx.EVT_BUTTON, self.on_btn_apply_airoha_race)
+
+        self.apply_valkyrie_btn = wx.Button(parent, label="Valkyrie")
+        self.apply_valkyrie_btn.Bind(wx.EVT_BUTTON, self.on_btn_apply_valkyrie)
 
         r3_sizer.Add(self.apply_airoha_usb_btn, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
         r3_sizer.Add(self.apply_airoha_race_btn, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
+        r3_sizer.Add(self.apply_valkyrie_btn, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
 
         # 第四排：Log 標題與 Clear / Save 按鈕
         r4_sizer = wx.BoxSizer(wx.HORIZONTAL)
 
-        lbl_log = wx.StaticText(parent, label="輸出日誌:")
+        lbl_log = wx.StaticText(parent, label="輸出日誌：")
         r4_sizer.Add(lbl_log, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
         r4_sizer.AddStretchSpacer(1)
 
@@ -689,6 +774,11 @@ class USBHIDFrame(wx.Frame):
         self.txt_len_offset.SetValue("5")
         self.txt_len_length.SetValue("2")
         self.txt_payload_offset.SetValue("7")
+
+    def on_btn_apply_valkyrie(self, event):
+        self.txt_len_offset.SetValue("6")
+        self.txt_len_length.SetValue("1")
+        self.txt_payload_offset.SetValue("9")
 
     def on_btn_clear_log(self, event):
         self.clear_log()
@@ -1317,12 +1407,12 @@ class USBHIDFrame(wx.Frame):
             return
 
         try:
-            delay_ms = float(self.action_delay_input.GetValue().strip())
+            delay_ms = int(self.action_delay_input.GetValue().strip())
             if delay_ms < 0:
                 raise ValueError
             delay_sec = delay_ms / 1000.0
         except ValueError:
-            wx.MessageBox("請輸入有效的延遲時間 (正數數字毫秒)！", "輸入錯誤", wx.OK | wx.ICON_WARNING, self)
+            wx.MessageBox("請輸入有效的延遲時間 (0 或正整數毫秒)！", "輸入錯誤", wx.OK | wx.ICON_WARNING, self)
             return
 
         # 鎖定 UI 按鈕
@@ -1337,7 +1427,7 @@ class USBHIDFrame(wx.Frame):
             self.log("==========================================")
             self._clear_airoha_extra_packets_if_needed()
 
-            self.log(f"[Run One] 開始執行單組命令 (包含 {len(actions)} 個勾選項，delay={delay_ms:.0f}ms)...")
+            self.log(f"[Run One] 開始執行單組命令 (包含 {len(actions)} 個勾選項，delay={delay_ms}ms)...")
             self.log("==========================================")
 
             for i, (act_name, act_func) in enumerate(actions):
@@ -1367,12 +1457,12 @@ class USBHIDFrame(wx.Frame):
             return
 
         try:
-            delay_ms = float(self.action_delay_input.GetValue().strip())
+            delay_ms = int(self.action_delay_input.GetValue().strip())
             if delay_ms < 0:
                 raise ValueError
             delay_sec = delay_ms / 1000.0
         except ValueError:
-            wx.MessageBox("請輸入有效的延遲時間 (正數數字毫秒)！", "輸入錯誤", wx.OK | wx.ICON_WARNING, self)
+            wx.MessageBox("請輸入有效的延遲時間 (0 或正整數毫秒)！", "輸入錯誤", wx.OK | wx.ICON_WARNING, self)
             return
 
         self.stop_requested = False
@@ -1380,7 +1470,7 @@ class USBHIDFrame(wx.Frame):
         # 整個 Run All 開始前統一清除一次
         self._clear_airoha_extra_packets_if_needed()
 
-        self.log(f"[Run All] 開始執行批次測試，共 {len(self.cmd_list)} 項命令 (間隔 delay={delay_ms:.0f}ms)...")
+        self.log(f"[Run All] 開始執行批次測試，共 {len(self.cmd_list)} 項命令 (間隔 delay={delay_ms}ms)...")
         self.log("==========================================")
 
         self.run_one_btn.Enable(False)
@@ -1399,7 +1489,7 @@ class USBHIDFrame(wx.Frame):
                 if not self.dev:
                     break
 
-                self.log(f">>> [{idx}/{total}] 執行命令: {name} (delay={delay_ms:.0f}ms)")
+                self.log(f">>> [{idx}/{total}] 執行命令: {name} (delay={delay_ms}ms)")
 
                 self.cmd_combo.SetSelection(idx)
                 self.hex_input.SetValue(hex_str)
@@ -1532,11 +1622,9 @@ class USBHIDFrame(wx.Frame):
                     self.monitor_thread.set_target_path(self.connected_path)
 
                 self.log(f"[連線] 成功連接至: VID={target_dev['vendor_id']:04X}&PID={target_dev['product_id']:04X}")
-                self.log(f"[連線] 裝置預設封包長度 -> Input (I): {i_len}, Output (O): {o_len}, Feature (F): {f_len}")
+                self.log(f"[連線] 裝置預設封包長度 -> Input={i_len}, Output={o_len}, Feature={f_len}")
 
-                self.input_label.SetLabel(
-                    f"HEX 資料長度上限 -> Input: {i_len} B | Output: {o_len} B | Feature: {f_len} B"
-                )
+                self.input_label.SetLabel(f"HEX 資料長度上限 (Bytes) -> Input={i_len}, Output={o_len}, Feature={f_len}")
 
                 self.connect_btn.SetLabel("Disconnect")
                 self.device_combo.Enable(False)
@@ -1581,7 +1669,7 @@ class USBHIDFrame(wx.Frame):
         if target_len <= 0:
             raise ValueError("該裝置不支援此 Report 類型 (宣告長度為 0 Bytes)！")
 
-        raw_text = self.hex_input.GetValue().strip().replace(" ", "")
+        raw_text = re.sub(r"\s+", "", self.hex_input.GetValue())
 
         if not raw_text:
             raise ValueError("HEX 輸入欄位為空，請填入有效資料！")
@@ -1780,7 +1868,7 @@ class USBHIDFrame(wx.Frame):
 # 主程式進入點
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    myappid = "neilxia.usbhidtool.wx.1.2.5"
+    myappid = "neilxia.usbhidtool.wx.1.2.6"
     app_version = extract_version_from_appid(myappid)
 
     try:
