@@ -684,12 +684,12 @@ class USBHIDFrame(wx.Frame):
         self.apply_airoha_race_btn = wx.Button(parent, label="Airoha RACE")
         self.apply_airoha_race_btn.Bind(wx.EVT_BUTTON, self.on_btn_apply_airoha_race)
 
-        self.apply_valkyrie_btn = wx.Button(parent, label="Valkyrie")
-        self.apply_valkyrie_btn.Bind(wx.EVT_BUTTON, self.on_btn_apply_valkyrie)
+        self.apply_valkyrie_t3_btn = wx.Button(parent, label="Valkyrie T3")
+        self.apply_valkyrie_t3_btn.Bind(wx.EVT_BUTTON, self.on_btn_apply_valkyrie_t3)
 
         r3_sizer.Add(self.apply_airoha_usb_btn, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
         r3_sizer.Add(self.apply_airoha_race_btn, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
-        r3_sizer.Add(self.apply_valkyrie_btn, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
+        r3_sizer.Add(self.apply_valkyrie_t3_btn, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
 
         # 第四排：Log 標題與 Clear / Save 按鈕
         r4_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -775,7 +775,7 @@ class USBHIDFrame(wx.Frame):
         self.txt_len_length.SetValue("2")
         self.txt_payload_offset.SetValue("7")
 
-    def on_btn_apply_valkyrie(self, event):
+    def on_btn_apply_valkyrie_t3(self, event):
         self.txt_len_offset.SetValue("6")
         self.txt_len_length.SetValue("1")
         self.txt_payload_offset.SetValue("9")
